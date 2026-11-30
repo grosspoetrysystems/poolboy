@@ -891,3 +891,305 @@ func TestGraphPathsResolveUnderSubpath(t *testing.T) {
 		})
 	}
 }
+
+func corpusOnlyFixture(t *testing.T) (string, *bundle.Bundle) {
+	t.Helper()
+	root := t.TempDir()
+	put := func(rel, content string) {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("corpus/index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n\n- [Essay](writing/essay.md)\n")
+	put("corpus/writing/essay.md", "---\ntype: essay\ndescription: One line.\n---\nBody.\n")
+	// A host site's own files, including the names Poolboy's site mode writes.
+	put("public/index.html", "<h1>host home</h1>")
+	put("public/llms.txt", "host llms")
+	put("public/robots.txt", "User-agent: *")
+	put("public/assets/app.js", "console.log(1)")
+	return root, &bundle.Bundle{Root: root, Dir: filepath.Join(root, "corpus"), Name: "Site", Output: "public", Spec: "0.2", OutputMode: bundle.OutputModeCorpus}
+}
+
+func TestCorpusOnlyLeavesHostFilesAndWritesOnlyCorpusFiles(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	host := snapshot(t, public)
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after := snapshot(t, public)
+	for name, data := range host {
+		if !bytes.Equal(after[name], data) {
+			t.Errorf("host file %s changed", name)
+		}
+	}
+	for name := range after {
+		if _, isHost := host[name]; isHost {
+			continue
+		}
+		if !slices.Contains([]string{"index.md", "writing/essay.md", "graph.json", "corpus.zip"}, name) {
+			t.Errorf("unexpected corpus-only file %s", name)
+		}
+	}
+	for _, want := range []string{"index.md", "writing/essay.md", "graph.json", "corpus.zip"} {
+		if _, ok := after[want]; !ok {
+			t.Errorf("missing %s", want)
+		}
+	}
+	first := after
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if !reflect.DeepEqual(first, snapshot(t, public)) {
+		t.Fatal("rebuild is not byte-identical")
+	}
+}
+
+func TestCorpusOnlyRefusesUnownedFilesAndChangesNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, root string){
+		"host index.md":   func(t *testing.T, root string) { writeAt(t, root, "public/index.md", "host page") },
+		"host graph.json": func(t *testing.T, root string) { writeAt(t, root, "public/graph.json", `{"host":true}`) },
+		"host corpus.zip": func(t *testing.T, root string) { writeAt(t, root, "public/corpus.zip", "zip") },
+		"dir where file":  func(t *testing.T, root string) { writeAt(t, root, "public/writing/essay.md/x", "x") },
+		"file where dir":  func(t *testing.T, root string) { writeAt(t, root, "public/writing", "a file") },
+		"symlinked target": func(t *testing.T, root string) {
+			symlinkAt(t, root, "public/index.md", filepath.Join(root, "public", "robots.txt"))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			root, b := corpusOnlyFixture(t)
+			setup(t, root)
+			public := filepath.Join(root, "public")
+			before := snapshot(t, public)
+			err := Build(context.Background(), b, "", BuildOptions{})
+			var pubErr *PublicationError
+			if !errors.As(err, &pubErr) || pubErr.Code != "OUTPUT_OCCUPIED" {
+				t.Fatalf("want OUTPUT_OCCUPIED, got %v", err)
+			}
+			if !reflect.DeepEqual(before, snapshot(t, public)) {
+				t.Fatal("refused build changed the output directory")
+			}
+		})
+	}
+}
+
+func TestCorpusOnlyRebuildRefusesModifiedOwnedFileAndPrunesStale(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Someone edits a published file: Poolboy no longer owns those bytes.
+	essay := filepath.Join(public, "writing", "essay.md")
+	if err := os.WriteFile(essay, []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, public)
+	if err := Build(context.Background(), b, "", BuildOptions{}); err == nil {
+		t.Fatal("rebuild overwrote a modified owned file")
+	}
+	if !reflect.DeepEqual(before, snapshot(t, public)) {
+		t.Fatal("refused rebuild changed the directory")
+	}
+	// Restore, then drop the essay from the corpus: its file and empty folder go,
+	// host files stay.
+	if err := os.WriteFile(essay, []byte("---\ntype: essay\ndescription: One line.\n---\nBody.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "corpus/index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n")
+	if err := os.Remove(filepath.Join(root, "corpus", "writing", "essay.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(public, "writing")); !os.IsNotExist(err) {
+		t.Fatalf("stale document or empty folder remains: %v", err)
+	}
+	for _, keep := range []string{"index.html", "llms.txt", "robots.txt", "assets/app.js"} {
+		if _, err := os.Stat(filepath.Join(public, keep)); err != nil {
+			t.Errorf("host file %s lost: %v", keep, err)
+		}
+	}
+}
+
+func TestCorpusOnlyLLMSNameIsOptionalOwnedArtifact(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	b.LLMSName = "corpus-llms.txt"
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	public := filepath.Join(root, "public")
+	got, err := os.ReadFile(filepath.Join(public, "corpus-llms.txt"))
+	if err != nil || !strings.Contains(string(got), "- [writing/essay.md](writing/essay.md): One line.") {
+		t.Fatalf("corpus-llms.txt = %q, %v", got, err)
+	}
+	if host, _ := os.ReadFile(filepath.Join(public, "llms.txt")); string(host) != "host llms" {
+		t.Fatalf("host llms.txt changed: %q", host)
+	}
+	graph, _ := os.ReadFile(filepath.Join(public, "graph.json"))
+	if !strings.Contains(string(graph), `"corpus-llms.txt"`) {
+		t.Fatalf("graph.json does not record ownership of the llms file:\n%s", graph)
+	}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+}
+
+func writeAt(t *testing.T, root, rel, content string) {
+	t.Helper()
+	path := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func symlinkAt(t *testing.T, root, rel, target string) {
+	t.Helper()
+	path := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+func TestCorpusOnlyRefusesSymlinkedParent(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	elsewhere := t.TempDir()
+	symlinkAt(t, root, "public/writing", elsewhere)
+	err := Build(context.Background(), b, "", BuildOptions{})
+	var pubErr *PublicationError
+	if !errors.As(err, &pubErr) || pubErr.Code != "OUTPUT_OCCUPIED" {
+		t.Fatalf("want OUTPUT_OCCUPIED, got %v", err)
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Fatalf("build wrote through the symlink: %v", entries)
+	}
+}
+
+// A write failure part-way through must put every owned file back.
+func TestCorpusOnlyRollsBackOnWriteFailure(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "corpus/index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n\n- [Essay](writing/essay.md)\n- [New](fresh/new.md)\n")
+	writeAt(t, root, "corpus/fresh/new.md", "---\ntype: note\n---\nNew.\n")
+	writeAt(t, root, "corpus/writing/essay.md", "---\ntype: essay\n---\nChanged.\n")
+	before := snapshot(t, public)
+	// "writing" is read-only, so replacing essay.md fails after earlier files
+	// (corpus.zip, fresh/new.md) were already written.
+	if err := os.Chmod(filepath.Join(public, "writing"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Join(public, "writing"), 0o755) }()
+	if f, err := os.Create(filepath.Join(public, "writing", "probe")); err == nil {
+		_ = f.Close()
+		t.Skip("directory permissions are not enforced (running as root?)")
+	}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err == nil {
+		t.Fatal("build succeeded despite an unwritable directory")
+	}
+	_ = os.Chmod(filepath.Join(public, "writing"), 0o755)
+	if !reflect.DeepEqual(before, snapshot(t, public)) {
+		t.Fatal("failed build did not roll back the output directory")
+	}
+	if _, err := os.Stat(filepath.Join(public, "fresh")); !os.IsNotExist(err) {
+		t.Fatalf("created directory survived rollback: %v", err)
+	}
+}
+
+func TestCorpusWriteRestoreAfterApply(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, public)
+	plan, err := planCorpusPublication(public, map[string][]byte{"index.md": before["index.md"], "graph.json": before["graph.json"], "extra/new.md": []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.stale) == 0 {
+		t.Fatal("expected stale owned files")
+	}
+	w, err := plan.apply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(public, "writing", "essay.md")); !os.IsNotExist(err) {
+		t.Fatal("stale file was not removed")
+	}
+	if err := w.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, snapshot(t, public)) {
+		t.Fatal("restore did not return the directory to its prior state")
+	}
+}
+
+func TestCorpusOnlyRefusesForeignOrMalformedGraph(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	entry := func(extra string) string {
+		return `{"version":"0","root":"/index.md","files":{"/index.md":{"bytes":1,"sha256":"` + sum + `"}}` + extra + `}`
+	}
+	for name, graph := range map[string]string{
+		"not json":         "not json",
+		"trailing data":    entry("") + " {}",
+		"foreign object":   `{"host":true}`,
+		"bad file path":    `{"version":"0","root":"/index.md","files":{"bad":{"bytes":1,"sha256":"` + sum + `"}}}`,
+		"short hash":       `{"version":"0","root":"/index.md","files":{"/index.md":{"bytes":1,"sha256":"x"}}}`,
+		"negative size":    `{"version":"0","root":"/index.md","files":{"/index.md":{"bytes":-1,"sha256":"` + sum + `"}}}`,
+		"bad artifact":     entry(`,"artifacts":{"/abs.zip":{"bytes":1,"sha256":"` + sum + `"}}`),
+		"artifact hash":    entry(`,"artifacts":{"a.zip":{"bytes":1,"sha256":"x"}}`),
+		"changed artifact": entry(`,"artifacts":{"a.zip":{"bytes":1,"sha256":"` + sum + `"}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, b := corpusOnlyFixture(t)
+			writeAt(t, root, "public/graph.json", graph)
+			writeAt(t, root, "public/a.zip", "zip")
+			public := filepath.Join(root, "public")
+			before := snapshot(t, public)
+			err := Build(context.Background(), b, "", BuildOptions{})
+			var pubErr *PublicationError
+			if !errors.As(err, &pubErr) || pubErr.Code != "OUTPUT_OCCUPIED" {
+				t.Fatalf("want OUTPUT_OCCUPIED, got %v", err)
+			}
+			if !reflect.DeepEqual(before, snapshot(t, public)) {
+				t.Fatal("refused build changed the directory")
+			}
+		})
+	}
+}
+
+func TestCorpusOnlyToleratesOwnedFileAlreadyGone(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(public, "corpus.zip")); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "corpus/index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n")
+	if err := os.Remove(filepath.Join(root, "corpus", "writing", "essay.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(public, "writing", "essay.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatalf("rebuild after owned files vanished: %v", err)
+	}
+}

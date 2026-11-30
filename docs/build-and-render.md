@@ -112,6 +112,45 @@ files take no default, and generated (`render`) output must state its own type.
 Other frontmatter keys pass through unchanged. When `types` declares a
 vocabulary, a defaulted type must be in it or `check` reports it.
 
+## Corpus-only output
+
+By default `build` owns the whole output directory: it writes a landing page,
+`index.md`, `llms.txt`, and the rest, and refuses a nonempty directory it did not
+create. To publish beside a site Poolboy does not own, set:
+
+```toml
+output = "public/corpus"        # any folder, even one that holds other files
+output_mode = "corpus"
+llms_name = "corpus-llms.txt"   # optional; omit for no llms file
+```
+
+Corpus mode writes only the Markdown documents, `graph.json`, and `corpus.zip`,
+plus the `llms_name` file when set. It writes no landing page and no
+`llms.txt`; `graph.llms` is empty and the llms file, if any, is an ordinary
+entry in `graph.artifacts`. `llms_name` must be a plain file name, not
+`llms.txt`, `graph.json`, `corpus.zip`, or Markdown, and requires corpus mode.
+
+Ownership is the previous `graph.json`. Poolboy rewrites or deletes only files
+that graph lists and whose bytes still match it. It refuses, with
+`OUTPUT_OCCUPIED` and exit 2, and changes nothing, when:
+
+- a file it would write already exists and graph.json does not own it (a host
+  `index.md`, `corpus.zip`, or a foreign `graph.json`);
+- a file it owns was edited after publication;
+- a path would cross a symlink, or replace a file with a directory or the
+  reverse.
+
+Other files in the folder are never read for content, changed, or deleted. A
+rebuild rewrites owned files, deletes owned files the corpus no longer
+publishes, and removes folders that deletion left empty. Writes go through a
+temporary file and rename in the same directory, with `graph.json` last; an
+error rolls the owned files back, but the set is not one atomic swap as in site
+mode, so a reader can briefly see a mix of old and new files.
+
+`sign` writes its sidecars (`graph.json.sig`, `poolboy.pub`) into the folder.
+They are not tracked by `graph.json`, and a rebuild that changes `graph.json`
+leaves the old signature in place, where verification fails until you sign again.
+
 ## External publication discovery
 
 ```sh

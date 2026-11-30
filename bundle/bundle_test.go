@@ -687,6 +687,34 @@ func TestDefaultTypeForPrecedence(t *testing.T) {
 	}
 }
 
+func TestOutputModeValidation(t *testing.T) {
+	load := func(extra string) error {
+		dir := t.TempDir()
+		cfg := "spec = \"0.2\"\n" + extra
+		if err := os.WriteFile(filepath.Join(dir, "poolboy.toml"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Discover(dir)
+		return err
+	}
+	for name, tc := range map[string]struct {
+		toml    string
+		wantErr bool
+	}{
+		"corpus":            {"output_mode = \"corpus\"\n", false},
+		"corpus with llms":  {"output_mode = \"corpus\"\nllms_name = \"corpus-llms.txt\"\n", false},
+		"unknown mode":      {"output_mode = \"bogus\"\n", true},
+		"llms without mode": {"llms_name = \"corpus-llms.txt\"\n", true},
+		"llms is root":      {"output_mode = \"corpus\"\nllms_name = \"llms.txt\"\n", true},
+		"llms in subfolder": {"output_mode = \"corpus\"\nllms_name = \"a/b.txt\"\n", true},
+		"llms markdown":     {"output_mode = \"corpus\"\nllms_name = \"x.md\"\n", true},
+	} {
+		if err := load(tc.toml); (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", name, err, tc.wantErr)
+		}
+	}
+}
+
 func TestFolderTypesValidation(t *testing.T) {
 	load := func(extra string) (*Bundle, error) {
 		dir := t.TempDir()

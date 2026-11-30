@@ -70,8 +70,8 @@ Render and publish the configured corpus.
 - Aliases: `none`
 - Source: `cmd/poolboy/product.go`
 - Usage: `poolboy build [--renderer PATH] [--discover] [--format text|json|csv|tsv]`
-- Effects: Renders and publishes the configured corpus; with --discover, bounded HTTPS discovery adds validated external publication references to graph.json and llms.txt without copying remote documents.
-- Deliberately does not: Without --discover it makes no discovery network requests and keeps existing output bytes; discovery does not sign, approve, or establish trust in external publishers/content, and refused output is never deleted.
+- Effects: Renders and publishes the configured corpus, replacing the output directory it owns; with output_mode = "corpus" in poolboy.toml it instead writes only corpus files (documents, graph.json, corpus.zip, optional llms_name file) into a directory that may hold other files; with --discover, bounded HTTPS discovery adds validated external publication references to graph.json and llms.txt without copying remote documents.
+- Deliberately does not: Without --discover it makes no discovery network requests and keeps existing output bytes; discovery does not sign, approve, or establish trust in external publishers/content, and refused output is never deleted. In corpus mode it never creates, changes, or deletes a file that graph.json does not own, and writes no landing page or root llms.txt.
 
 
 ### Related commands

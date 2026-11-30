@@ -147,7 +147,7 @@ func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string
 	if err := validateExternalReferences(external); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", Base: base, LLMS: graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}, Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
+	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", Base: base, LLMS: llmsArtifact(llms), Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("encode graph: %w", err)
 	}
@@ -566,4 +566,13 @@ func graphBase(baseURL string) string {
 		return "./"
 	}
 	return strings.TrimRight(u.EscapedPath(), "/") + "/"
+}
+
+// llmsArtifact digests llms.txt; a corpus-only build has none and records the
+// empty entry, which ownership checks already accept.
+func llmsArtifact(llms []byte) graphArtifact {
+	if llms == nil {
+		return graphArtifact{}
+	}
+	return graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}
 }
