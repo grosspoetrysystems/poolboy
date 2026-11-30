@@ -151,6 +151,36 @@ mode, so a reader can briefly see a mix of old and new files.
 They are not tracked by `graph.json`, and a rebuild that changes `graph.json`
 leaves the old signature in place, where verification fails until you sign again.
 
+## Serving Markdown
+
+Hosts often guess the `Content-Type` of `.md` files, and some download them or
+send `text/plain`. Send `text/markdown; charset=utf-8` for `.md`, and
+`application/json` for `graph.json`.
+
+Cloudflare Pages or Workers static assets, in a `_headers` file at the
+published root (for a subpath, include the prefix):
+
+```text
+/*.md
+  Content-Type: text/markdown; charset=utf-8
+/corpus/*.md
+  Content-Type: text/markdown; charset=utf-8
+```
+
+Other hosts:
+
+- nginx: add `text/markdown md;` to the `types` table in `mime.types` (a `types`
+  block in `server` replaces the whole inherited table), and set `charset utf-8;`.
+- Apache: `AddType text/markdown .md` and `AddDefaultCharset utf-8`.
+- Netlify: a `[[headers]]` block in `netlify.toml` with `for = "/*.md"` and
+  `Content-Type = "text/markdown; charset=utf-8"`.
+- Vercel: a `headers` entry in `vercel.json` with `source: "/(.*)\\.md"`.
+- GitHub Pages cannot set custom headers; check the response it sends for `.md`
+  if an agent depends on the type.
+
+Check with `curl -sI https://example.com/corpus/index.md`. Poolboy does not set
+headers; the host does.
+
 ## External publication discovery
 
 ```sh
