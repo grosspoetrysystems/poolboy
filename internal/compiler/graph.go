@@ -20,6 +20,7 @@ import (
 type graph struct {
 	Version            string                   `json:"version"`
 	Root               string                   `json:"root"`
+	Base               string                   `json:"base"`
 	LLMS               graphArtifact            `json:"llms"`
 	Files              map[string]graphFile     `json:"files"`
 	Nav                map[string]graphNav      `json:"nav,omitempty"`
@@ -67,7 +68,7 @@ var (
 // buildGraph takes the reading order the caller already derived, so the
 // sequence in llms.txt and the sequence in nav are the same list by
 // construction — graph.llms hashes those exact llms.txt bytes.
-func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string][]byte, llms []byte, order []navDoc, references ...graphExternalReference) ([]byte, error) {
+func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string][]byte, llms []byte, order []navDoc, base string, references ...graphExternalReference) ([]byte, error) {
 	if _, ok := docs["/index.md"]; !ok {
 		return nil, fmt.Errorf("corpus is missing required root /index.md")
 	}
@@ -146,7 +147,7 @@ func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string
 	if err := validateExternalReferences(external); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", LLMS: graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}, Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
+	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", Base: base, LLMS: llmsArtifact(llms), Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("encode graph: %w", err)
 	}
@@ -196,8 +197,9 @@ func navigation(files map[string]graphFile, sequence []string) map[string]graphN
 
 // navDoc is one step of the authored reading order.
 type navDoc struct {
-	Path  string
-	Title string
+	Path        string
+	Title       string
+	Description string
 }
 
 // readingOrder is the order the root index links documents: the authored
@@ -205,9 +207,11 @@ type navDoc struct {
 // never links has no position.
 func readingOrder(idx *index.Index) []navDoc {
 	titles := make(map[string]string, len(idx.Entries))
+	descriptions := make(map[string]string, len(idx.Entries))
 	var root *index.Entry
 	for _, entry := range idx.Entries {
 		titles[entry.Path] = entry.Field("title")
+		descriptions[entry.Path] = entry.Field("description")
 		if entry.Path == "/index.md" {
 			root = entry
 		}
@@ -223,7 +227,7 @@ func readingOrder(idx *index.Index) []navDoc {
 			continue
 		}
 		seen[target] = true
-		order = append(order, navDoc{Path: target, Title: titles[target]})
+		order = append(order, navDoc{Path: target, Title: titles[target], Description: descriptions[target]})
 	}
 	return order
 }
@@ -423,14 +427,62 @@ func frontmatterBlock(content string) string {
 	return rest[:end]
 }
 
-func renderLLMS(name string, order []navDoc, references ...graphExternalReference) []byte {
+// llmsIntro picks the corpus summary for llms.txt: the configured description,
+// else the lead paragraph of the root index.md, else "" (the caller falls back
+// to a generic line).
+func llmsIntro(configured string, idx *index.Index) string {
+	if text := collapseSpace(configured); text != "" {
+		return text
+	}
+	for _, entry := range idx.Entries {
+		if entry.Path != "/index.md" {
+			continue
+		}
+		body, err := entry.Body()
+		if err != nil {
+			return ""
+		}
+		return leadParagraph(body)
+	}
+	return ""
+}
+
+// leadParagraph returns the first plain paragraph after the heading, or "" if
+// the body goes straight to a list, table, quote, code, or another heading.
+func leadParagraph(body string) string {
+	var lines []string
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(lines) > 0 {
+				break
+			}
+			continue
+		}
+		if len(lines) == 0 && strings.HasPrefix(trimmed, "# ") {
+			continue
+		}
+		if strings.ContainsAny(trimmed[:1], "-*+>|#`<[0123456789") && len(lines) == 0 {
+			return ""
+		}
+		lines = append(lines, trimmed)
+	}
+	return collapseSpace(strings.Join(lines, " "))
+}
+
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func renderLLMS(name, intro string, order []navDoc, references ...graphExternalReference) []byte {
 	clean := strings.NewReplacer("\r", " ", "\n", " ")
 	name = clean.Replace(strings.TrimSpace(name))
 	if name == "" {
 		name = "Poolboy corpus"
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "# %s\n\nAgent-native documentation corpus for %s.\n\n- [Start](index.md)\n- [Manifest](graph.json)\n", name, name)
+	if intro = collapseSpace(intro); intro == "" {
+		intro = "Agent-native documentation corpus for " + name + "."
+	}
+	fmt.Fprintf(&out, "# %s\n\n%s\n\n- [Start](index.md)\n- [Manifest](graph.json)\n", name, intro)
 	if len(order) > 0 {
 		out.WriteString("\n## Reading order\n\n")
 		for _, doc := range order {
@@ -439,7 +491,11 @@ func renderLLMS(name string, order []navDoc, references ...graphExternalReferenc
 			if label == "" {
 				label = linkLabel(target)
 			}
-			fmt.Fprintf(&out, "- [%s](%s)\n", label, linkTarget(target))
+			fmt.Fprintf(&out, "- [%s](%s)", label, linkTarget(target))
+			if description := collapseSpace(doc.Description); description != "" {
+				fmt.Fprintf(&out, ": %s", description)
+			}
+			out.WriteString("\n")
 		}
 	}
 	if len(references) > 0 {
@@ -494,4 +550,29 @@ func stageIndex(b *bundle.Bundle, stage string) (*index.Index, error) {
 	copyBundle := *b
 	copyBundle.Dir = stage
 	return index.Build(&copyBundle)
+}
+
+// graphBase is the URL prefix every graph path hangs off. With a configured
+// base_url it is that URL's path ("/corpus/"); otherwise "./", meaning the
+// directory that serves graph.json. Paths in the graph stay corpus-rooted
+// ("/writing/essay.md") and must be resolved against this base, never against
+// the site origin.
+func graphBase(baseURL string) string {
+	if baseURL == "" {
+		return "./"
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return "./"
+	}
+	return strings.TrimRight(u.EscapedPath(), "/") + "/"
+}
+
+// llmsArtifact digests llms.txt; a corpus-only build has none and records the
+// empty entry, which ownership checks already accept.
+func llmsArtifact(llms []byte) graphArtifact {
+	if llms == nil {
+		return graphArtifact{}
+	}
+	return graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}
 }

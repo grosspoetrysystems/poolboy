@@ -220,9 +220,19 @@ type Issue struct {
 // the root-relative identity (for example "/index.md"). Cross-document link
 // validation belongs to index/publication validation.
 func ValidateOKF(canonicalPath, content string) []Issue {
+	return ValidateOKFDefault(canonicalPath, content, "")
+}
+
+// IsReserved reports whether canonicalPath names a reserved index.md or log.md.
+func IsReserved(canonicalPath string) bool { return isReserved(canonicalPath) }
+
+// ValidateOKFDefault is ValidateOKF with a configured default type: a document
+// that states no type is accepted when defaultType is nonempty. Source bytes
+// are never changed; the default is applied in memory only.
+func ValidateOKFDefault(canonicalPath, content, defaultType string) []Issue {
 	block, _, hasFrontmatter := frontmatterParts(content)
 	if !hasFrontmatter {
-		if isReserved(canonicalPath) {
+		if isReserved(canonicalPath) || defaultType != "" {
 			return nil
 		}
 		return []Issue{errorIssue("type", "ordinary documents require a nonempty type")}
@@ -236,7 +246,7 @@ func ValidateOKF(canonicalPath, content string) []Issue {
 	}
 
 	var issues []Issue
-	if strings.TrimSpace(stringValue(fm["type"])) == "" {
+	if strings.TrimSpace(stringValue(fm["type"])) == "" && defaultType == "" {
 		issues = append(issues, errorIssue("type", "ordinary documents require a nonempty type"))
 	}
 	if v, ok := fm["status"]; ok {

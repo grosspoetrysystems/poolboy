@@ -58,7 +58,8 @@ type Entry struct {
 	abs         string
 	root        string // the bundle dir, so an entry can re-parse itself after a write
 	fm          map[string]any
-	parseErr    error // malformed closed YAML; retained for Check/Body diagnostics
+	defaultType string // configured default type, applied in memory only
+	parseErr    error  // malformed closed YAML; retained for Check/Body diagnostics
 }
 
 // base is the entry's filename (basename of Path), computed on demand: the path
@@ -188,6 +189,12 @@ func Build(b *bundle.Bundle) (*Index, error) {
 		e, err := parseEntry(b.Dir, path)
 		if err != nil {
 			return err
+		}
+		if !parse.IsReserved(e.Path) {
+			e.defaultType = b.DefaultTypeFor(e.Path)
+			if e.Type == "" {
+				e.Type = e.defaultType
+			}
 		}
 		idx.Entries = append(idx.Entries, e)
 		idx.byPath[e.Path] = e
@@ -1336,7 +1343,7 @@ func validateFrontmatter(e *Entry) []Issue {
 		return []Issue{{"error", e.Path, "read frontmatter: " + err.Error()}}
 	}
 	var issues []Issue
-	for _, violation := range parse.ValidateOKF(e.Path, raw) {
+	for _, violation := range parse.ValidateOKFDefault(e.Path, raw, e.defaultType) {
 		if violation.Level != "error" {
 			continue
 		}

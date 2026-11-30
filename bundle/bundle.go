@@ -52,6 +52,12 @@ type LandingStyle struct {
 	BorderRadius *string `toml:"border_radius"`
 }
 
+// Output modes for Bundle.OutputMode.
+const (
+	OutputModeSite   = "site"
+	OutputModeCorpus = "corpus"
+)
+
 // Bundle is a located Poolboy project. Root is the project directory that holds
 // poolboy.toml; Dir is the configured Markdown corpus directory.
 type Bundle struct {
@@ -63,7 +69,18 @@ type Bundle struct {
 	Landing Landing  // optional generated/custom landing page configuration
 	Spec    string   // Poolboy spec version
 	Types   []string // declared content types; empty means any type
-	Ignore  []string // paths relative to Dir that Poolboy disregards
+	// DefaultType and FolderTypes supply a type for documents that state none.
+	// FolderTypes keys are corpus-relative folders; see DefaultTypeFor.
+	DefaultType string
+	FolderTypes map[string]string
+	// Description is an optional one-line corpus summary for llms.txt.
+	Description string
+	// OutputMode is "" or "site" (full publication that owns the whole output
+	// directory) or "corpus" (corpus files only, into a directory that may hold
+	// other files). LLMSName, corpus mode only, names an optional llms file.
+	OutputMode string
+	LLMSName   string
+	Ignore     []string // paths relative to Dir that Poolboy disregards
 	// IgnoreOrphans lists paths relative to Dir whose entries remain indexed but
 	// are omitted from the orphan report.
 	IgnoreOrphans []string
@@ -146,7 +163,12 @@ type config struct {
 	Corpus        string                    `toml:"corpus"`
 	Output        string                    `toml:"output"`
 	Renders       []Render                  `toml:"render"`
+	Description   string                    `toml:"description"`
+	OutputMode    string                    `toml:"output_mode"`
+	LLMSName      string                    `toml:"llms_name"`
 	Types         []string                  `toml:"types"`
+	DefaultType   string                    `toml:"default_type"`
+	FolderTypes   map[string]string         `toml:"folder_types"`
 	Ignore        []string                  `toml:"ignore"`
 	IgnoreOrphans []string                  `toml:"ignore_orphans"`
 	Tool          map[string]toml.Primitive `toml:"tool"`
@@ -285,6 +307,39 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		landing.SiteDir = &p
 	}
 
+	outputMode := strings.TrimSpace(c.OutputMode)
+	switch outputMode {
+	case "", OutputModeSite, OutputModeCorpus:
+	default:
+		return nil, fmt.Errorf("output_mode must be %q or %q: %q", OutputModeSite, OutputModeCorpus, c.OutputMode)
+	}
+	llmsName := strings.TrimSpace(c.LLMSName)
+	if llmsName != "" {
+		if outputMode != OutputModeCorpus {
+			return nil, fmt.Errorf("llms_name requires output_mode = %q", OutputModeCorpus)
+		}
+		clean, err := relativePath("llms_name", llmsName)
+		if err != nil {
+			return nil, err
+		}
+		lower := strings.ToLower(clean)
+		if clean != llmsName || strings.Contains(clean, "/") || strings.HasPrefix(clean, ".") || lower == "llms.txt" || lower == "graph.json" || lower == "corpus.zip" || strings.HasSuffix(lower, ".md") {
+			return nil, fmt.Errorf("llms_name must be a plain file name other than llms.txt, graph.json, corpus.zip or Markdown: %q", llmsName)
+		}
+	}
+
+	folderTypes := make(map[string]string, len(c.FolderTypes))
+	for folder, t := range c.FolderTypes {
+		clean, err := relativePath("folder_types key", folder)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(t) == "" {
+			return nil, fmt.Errorf("folder_types[%q] must name a type", folder)
+		}
+		folderTypes[clean] = strings.TrimSpace(t)
+	}
+
 	spec := strings.TrimSpace(c.Spec)
 	if spec == "" {
 		spec = "0.2"
@@ -297,7 +352,12 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		Renders:       renders,
 		Landing:       landing,
 		Spec:          spec,
+		Description:   strings.TrimSpace(c.Description),
+		OutputMode:    outputMode,
+		LLMSName:      llmsName,
 		Types:         c.Types,
+		DefaultType:   strings.TrimSpace(c.DefaultType),
+		FolderTypes:   folderTypes,
 		Ignore:        c.Ignore,
 		IgnoreOrphans: c.IgnoreOrphans,
 		tool:          c.Tool,
@@ -465,4 +525,19 @@ var okfVersions = map[string]string{"0.1": "0.1", "0.2": "0.2"}
 func (b *Bundle) OKFVersion() (string, bool) {
 	v, ok := okfVersions[b.Spec]
 	return v, ok
+}
+
+// DefaultTypeFor returns the type a document with no stated type receives:
+// the nearest enclosing folder in folder_types, else default_type, else "".
+// An explicit type in the document always wins and never reaches this call.
+// entryPath is root-absolute within the corpus, such as "/writing/essay.md".
+func (b *Bundle) DefaultTypeFor(entryPath string) string {
+	dir := path.Dir(strings.TrimPrefix(entryPath, "/"))
+	for dir != "." && dir != "/" {
+		if t, ok := b.FolderTypes[dir]; ok {
+			return t
+		}
+		dir = path.Dir(dir)
+	}
+	return b.DefaultType
 }

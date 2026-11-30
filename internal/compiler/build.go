@@ -66,8 +66,11 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 	if err != nil {
 		return err
 	}
-	if err := checkExistingPublication(r.output); err != nil {
-		return err
+	corpusOnly := b.OutputMode == bundle.OutputModeCorpus
+	if !corpusOnly {
+		if err := checkExistingPublication(r.output); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(b.Spec) != "0.2" {
 		return fmt.Errorf("unsupported Poolboy spec %q; build requires 0.2", b.Spec)
@@ -136,7 +139,7 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 	if err := checkCandidateCollisions(candidate); err != nil {
 		return err
 	}
-	if err := validateDocuments(ctx, candidate); err != nil {
+	if err := validateDocuments(ctx, b, candidate); err != nil {
 		return err
 	}
 
@@ -152,7 +155,12 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 	if err != nil {
 		return fmt.Errorf("index candidate corpus: %w", err)
 	}
-	artifacts, err := buildLandingArtifacts(ctx, landing, candidate)
+	var artifacts map[string][]byte
+	if corpusOnly {
+		artifacts, err = buildCorpusArtifacts(ctx, candidate)
+	} else {
+		artifacts, err = buildLandingArtifacts(ctx, landing, candidate)
+	}
 	if err != nil {
 		return err
 	}
@@ -164,36 +172,54 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 			return err
 		}
 	}
-	llmsBytes := renderLLMS(b.Name, order, external...)
-	graphBytes, err := buildGraph(stagedIndex, candidate, artifacts, llmsBytes, order, external...)
+	llmsBytes := renderLLMS(b.Name, llmsIntro(b.Description, stagedIndex), order, external...)
+	graphLLMS := llmsBytes
+	if corpusOnly {
+		// No root llms.txt: the optional llms file is an owned artifact under
+		// its configured name, and graph.llms stays empty.
+		graphLLMS = nil
+		if b.LLMSName != "" {
+			artifacts[b.LLMSName] = llmsBytes
+		}
+	}
+	graphBytes, err := buildGraph(stagedIndex, candidate, artifacts, graphLLMS, order, graphBase(landing.baseURL), external...)
 	if err != nil {
 		return err
 	}
 
-	publicationParent := filepath.Dir(r.output)
-	// #nosec G301 -- publication directories intentionally expose static output.
-	if err := os.MkdirAll(publicationParent, 0o755); err != nil {
-		return fmt.Errorf("create publication parent: %w", err)
-	}
-	if err := noSymlinkPath(r.project, publicationParent); err != nil {
-		return err
-	}
-	publicationStage, err := os.MkdirTemp(publicationParent, ".poolboy-publication-*")
-	if err != nil {
-		return fmt.Errorf("stage publication: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(publicationStage) }()
-	if err := writeDocuments(publicationStage, candidate); err != nil {
-		return err
-	}
-	if err := writeLandingArtifacts(publicationStage, artifacts); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(publicationStage, "graph.json"), graphBytes, 0o644); err != nil {
-		return fmt.Errorf("stage graph.json: %w", err)
-	}
-	if err := writeFile(filepath.Join(publicationStage, "llms.txt"), llmsBytes, 0o644); err != nil {
-		return fmt.Errorf("stage llms.txt: %w", err)
+	publicationStage := ""
+	var plan *corpusPlan
+	if corpusOnly {
+		plan, err = planCorpusPublication(r.output, corpusFiles(candidate, artifacts, graphBytes))
+		if err != nil {
+			return err
+		}
+	} else {
+		publicationParent := filepath.Dir(r.output)
+		// #nosec G301 -- publication directories intentionally expose static output.
+		if err := os.MkdirAll(publicationParent, 0o755); err != nil {
+			return fmt.Errorf("create publication parent: %w", err)
+		}
+		if err := noSymlinkPath(r.project, publicationParent); err != nil {
+			return err
+		}
+		publicationStage, err = os.MkdirTemp(publicationParent, ".poolboy-publication-*")
+		if err != nil {
+			return fmt.Errorf("stage publication: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(publicationStage) }()
+		if err := writeDocuments(publicationStage, candidate); err != nil {
+			return err
+		}
+		if err := writeLandingArtifacts(publicationStage, artifacts); err != nil {
+			return err
+		}
+		if err := writeFile(filepath.Join(publicationStage, "graph.json"), graphBytes, 0o644); err != nil {
+			return fmt.Errorf("stage graph.json: %w", err)
+		}
+		if err := writeFile(filepath.Join(publicationStage, "llms.txt"), llmsBytes, 0o644); err != nil {
+			return fmt.Errorf("stage llms.txt: %w", err)
+		}
 	}
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -221,11 +247,15 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 		return err
 	}
 	defer func() { _ = os.Remove(ledgerTemp) }()
-	if err := checkExistingPublication(r.output); err != nil {
-		return err
+	var swap publisher
+	if corpusOnly {
+		swap, err = plan.apply()
+	} else {
+		if err = checkExistingPublication(r.output); err != nil {
+			return err
+		}
+		swap, err = swapPublication(publicationStage, r.output)
 	}
-
-	swap, err := swapPublication(publicationStage, r.output)
 	if err != nil {
 		return err
 	}
@@ -358,14 +388,15 @@ func renderDocuments(ctx context.Context, b *bundle.Bundle, companion string) ([
 }
 
 func validateOKF(path string, data []byte) error {
-	issues := validationIssues(path, data)
+	// Generated Markdown must state its own type; defaults apply to authored files only.
+	issues := validationIssues(path, data, "")
 	if len(issues) == 0 {
 		return nil
 	}
 	return &ValidationError{Issues: issues}
 }
 
-func validateDocuments(ctx context.Context, docs map[string]document) error {
+func validateDocuments(ctx context.Context, b *bundle.Bundle, docs map[string]document) error {
 	paths := make([]string, 0, len(docs))
 	for path := range docs {
 		paths = append(paths, path)
@@ -376,7 +407,7 @@ func validateDocuments(ctx context.Context, docs map[string]document) error {
 		if err := checkContext(ctx); err != nil {
 			return err
 		}
-		issues = append(issues, validationIssues(path, docs[path].data)...)
+		issues = append(issues, validationIssues(path, docs[path].data, b.DefaultTypeFor(path))...)
 	}
 	if len(issues) > 0 {
 		return &ValidationError{Issues: issues}
@@ -384,9 +415,9 @@ func validateDocuments(ctx context.Context, docs map[string]document) error {
 	return nil
 }
 
-func validationIssues(path string, data []byte) []index.Issue {
+func validationIssues(path string, data []byte, defaultType string) []index.Issue {
 	var issues []index.Issue
-	for _, issue := range parse.ValidateOKF(path, string(data)) {
+	for _, issue := range parse.ValidateOKFDefault(path, string(data), defaultType) {
 		if issue.Level == "error" {
 			issues = append(issues, index.Issue{
 				Level: issue.Level,
@@ -563,4 +594,24 @@ func (s *publicationSwap) commit() error {
 		s.backup = ""
 	}
 	return err
+}
+
+// publisher is a committed-or-restorable publication step.
+type publisher interface {
+	restore() error
+	commit() error
+}
+
+// corpusFiles lists every file a corpus-only build owns, keyed by
+// slash-relative output path.
+func corpusFiles(docs map[string]document, artifacts map[string][]byte, graphBytes []byte) map[string][]byte {
+	files := make(map[string][]byte, len(docs)+len(artifacts)+1)
+	for path, doc := range docs {
+		files[strings.TrimPrefix(filepath.ToSlash(path), "/")] = doc.data
+	}
+	for path, data := range artifacts {
+		files[path] = data
+	}
+	files["graph.json"] = graphBytes
+	return files
 }

@@ -610,3 +610,20 @@ func writeLandingArtifacts(root string, artifacts map[string][]byte) error {
 	}
 	return nil
 }
+
+// buildCorpusArtifacts is the corpus-only counterpart of buildLandingArtifacts:
+// the ZIP and nothing that belongs to a landing page.
+func buildCorpusArtifacts(ctx interface{ Done() <-chan struct{} }, docs map[string]document) (map[string][]byte, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	zipData, err := buildMarkdownZIP(docs)
+	if err != nil {
+		return nil, err
+	}
+	artifacts := map[string][]byte{"corpus.zip": zipData}
+	if err := checkLandingArtifactCollisions(artifacts, docs); err != nil {
+		return nil, err
+	}
+	return artifacts, nil
+}

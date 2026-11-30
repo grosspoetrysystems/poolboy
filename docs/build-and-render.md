@@ -85,6 +85,102 @@ template/protocol/process failures are classified without matching error
 strings. A foreign or occupied output is reported with its path and preserved
 without deletion. Validation failures remain the issue array with exit 1.
 
+## Default document type
+
+OKF requires a nonempty `type` in every ordinary document. To publish Markdown
+that has none, set a default in `poolboy.toml`:
+
+```toml
+default_type = "page"
+
+[folder_types]
+"writing" = "essay"
+"writing/notes" = "note"
+```
+
+A document gets its type from the first match in this order:
+
+1. `type` in its own frontmatter.
+2. The nearest enclosing folder in `folder_types` (keys are corpus-relative).
+3. `default_type`.
+
+If none matches, the document fails with the usual missing-type error. The
+default is applied in memory when `build`, `check`, and `scan` read the corpus;
+source and published Markdown bytes are never changed. The resolved type
+appears in `graph.json` (`files.<path>.type`). Reserved `index.md` and `log.md`
+files take no default, and generated (`render`) output must state its own type.
+Other frontmatter keys pass through unchanged. When `types` declares a
+vocabulary, a defaulted type must be in it or `check` reports it.
+
+## Corpus-only output
+
+By default `build` owns the whole output directory: it writes a landing page,
+`index.md`, `llms.txt`, and the rest, and refuses a nonempty directory it did not
+create. To publish beside a site Poolboy does not own, set:
+
+```toml
+output = "public/corpus"        # any folder, even one that holds other files
+output_mode = "corpus"
+llms_name = "corpus-llms.txt"   # optional; omit for no llms file
+```
+
+Corpus mode writes only the Markdown documents, `graph.json`, and `corpus.zip`,
+plus the `llms_name` file when set. It writes no landing page and no
+`llms.txt`; `graph.llms` is empty and the llms file, if any, is an ordinary
+entry in `graph.artifacts`. `llms_name` must be a plain file name, not
+`llms.txt`, `graph.json`, `corpus.zip`, or Markdown, and requires corpus mode.
+
+Ownership is the previous `graph.json`. Poolboy rewrites or deletes only files
+that graph lists and whose bytes still match it. It refuses, with
+`OUTPUT_OCCUPIED` and exit 2, and changes nothing, when:
+
+- a file it would write already exists and graph.json does not own it (a host
+  `index.md`, `corpus.zip`, or a foreign `graph.json`);
+- a file it owns was edited after publication;
+- a path would cross a symlink, or replace a file with a directory or the
+  reverse.
+
+Other files in the folder are never read for content, changed, or deleted. A
+rebuild rewrites owned files, deletes owned files the corpus no longer
+publishes, and removes folders that deletion left empty. Writes go through a
+temporary file and rename in the same directory, with `graph.json` last; an
+error rolls the owned files back, but the set is not one atomic swap as in site
+mode, so a reader can briefly see a mix of old and new files.
+
+`sign` writes its sidecars (`graph.json.sig`, `poolboy.pub`) into the folder.
+They are not tracked by `graph.json`, and a rebuild that changes `graph.json`
+leaves the old signature in place, where verification fails until you sign again.
+
+## Serving Markdown
+
+Hosts often guess the `Content-Type` of `.md` files, and some download them or
+send `text/plain`. Send `text/markdown; charset=utf-8` for `.md`, and
+`application/json` for `graph.json`.
+
+Cloudflare Pages or Workers static assets, in a `_headers` file at the
+published root (for a subpath, include the prefix):
+
+```text
+/*.md
+  Content-Type: text/markdown; charset=utf-8
+/corpus/*.md
+  Content-Type: text/markdown; charset=utf-8
+```
+
+Other hosts:
+
+- nginx: add `text/markdown md;` to the `types` table in `mime.types` (a `types`
+  block in `server` replaces the whole inherited table), and set `charset utf-8;`.
+- Apache: `AddType text/markdown .md` and `AddDefaultCharset utf-8`.
+- Netlify: a `[[headers]]` block in `netlify.toml` with `for = "/*.md"` and
+  `Content-Type = "text/markdown; charset=utf-8"`.
+- Vercel: a `headers` entry in `vercel.json` with `source: "/(.*)\\.md"`.
+- GitHub Pages cannot set custom headers; check the response it sends for `.md`
+  if an agent depends on the type.
+
+Check with `curl -sI https://example.com/corpus/index.md`. Poolboy does not set
+headers; the host does.
+
 ## External publication discovery
 
 ```sh
@@ -140,6 +236,15 @@ sorted unique internal links, and normalized sources. Graph edges collapse to
 canonical document identity: fragments are validated but are not separate
 nodes. `graph.llms` contains the exact byte size and SHA-256 of `llms.txt`.
 
+Graph paths (`root`, `files` keys, `links`, `nav`) are corpus-rooted, such as
+`/writing/essay.md`; the leading `/` means the corpus root, not the site
+origin. `graph.base` says where that root lives: the path of the landing
+`base_url` plus a trailing `/` when it is set (`"/corpus/"`), otherwise `"./"`.
+To fetch a document, drop the leading `/` from its path, then resolve it against
+`base`, with `base` resolved against the URL `graph.json` was fetched from.
+Served at `https://site/corpus/graph.json`, `/writing/essay.md` is
+`https://site/corpus/writing/essay.md` in both cases.
+
 Derived traversal is a separate `graph.nav` map keyed by the same document
 paths, so signing covers authored identity and computed edges without
 conflating them. `backlinks` is the sorted inverse of the authored links,
@@ -148,6 +253,13 @@ links documents, so the authored index is the sequence; a document the index
 never links has no position and no `nav` entry at all. `llms.txt` publishes the
 same sequence under a `Reading order` heading. Nothing here is guessed: a corpus
 that states no relationship publishes no edge.
+
+Each reading-order entry reads `- [Title](path.md): description` when the
+document's frontmatter has a `description`, and `- [Title](path.md)` otherwise.
+The line under the `llms.txt` title comes from the corpus: `description` in
+`poolboy.toml` if set, else the first plain paragraph of the root `index.md`
+after its heading (none if the index goes straight to a list), else
+`Agent-native documentation corpus for <name>.`.
 
 `graph.artifacts` is a sibling map of every other owned non-Markdown
 publication file except `graph.json`, `graph.json.sig`,
