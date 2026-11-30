@@ -84,6 +84,8 @@ type Bundle struct {
 	// IgnoreOrphans lists paths relative to Dir whose entries remain indexed but
 	// are omitted from the orphan report.
 	IgnoreOrphans []string
+	// IgnoreDrafts also ignores Markdown whose frontmatter has `draft: true`.
+	IgnoreDrafts bool
 	// Unknown holds unrecognized poolboy.toml keys as dotted paths. They are
 	// inert for the maintenance engine and surfaced by check; build and scan
 	// reject them.
@@ -171,6 +173,7 @@ type config struct {
 	FolderTypes   map[string]string         `toml:"folder_types"`
 	Ignore        []string                  `toml:"ignore"`
 	IgnoreOrphans []string                  `toml:"ignore_orphans"`
+	IgnoreDrafts  bool                      `toml:"ignore_drafts"`
 	Tool          map[string]toml.Primitive `toml:"tool"`
 }
 
@@ -360,6 +363,7 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		FolderTypes:   folderTypes,
 		Ignore:        c.Ignore,
 		IgnoreOrphans: c.IgnoreOrphans,
+		IgnoreDrafts:  c.IgnoreDrafts,
 		tool:          c.Tool,
 		Unknown:       unknown,
 		md:            md,

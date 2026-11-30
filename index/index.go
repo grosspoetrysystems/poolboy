@@ -4,6 +4,7 @@ package index
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -257,7 +258,9 @@ func (idx *Index) resolveIgnore() {
 }
 
 // MatchIgnore reports whether abs is an authored-corpus path excluded by the
-// bundle's ignore patterns or by its publication output directory.
+// bundle's ignore patterns, its ignore_drafts setting, or its publication
+// output directory. Every corpus walk calls it before parsing, so an ignored
+// file is never indexed, typed, published, or listed.
 func MatchIgnore(b *bundle.Bundle, abs string) bool {
 	if b == nil || b.Dir == "" || abs == "" {
 		return false
@@ -287,6 +290,9 @@ func MatchIgnore(b *bundle.Bundle, abs string) bool {
 		if matchGlob("/"+pattern, target) {
 			return true
 		}
+	}
+	if b.IgnoreDrafts && strings.HasSuffix(strings.ToLower(path), ".md") {
+		return isDraft(path)
 	}
 	return false
 }
@@ -1825,3 +1831,25 @@ func (idx *Index) ResolveLink(fromPath, target string) (path string, outside boo
 // disk from fromPath: the canonical on-disk form, relative so it navigates in any
 // renderer. The inverse of ResolveLink, and what anything writing a link needs.
 func RelativeLink(fromPath, target string) string { return relativeLink(fromPath, target) }
+
+// draftScanBytes bounds how much of a file isDraft reads; frontmatter that does
+// not close within it is not a draft marker.
+const draftScanBytes = 64 << 10
+
+// isDraft reports whether a Markdown file's frontmatter sets `draft: true`
+// (any case, quoted or not; `yes` and `on` are not true). Unreadable or unparseable files are not drafts here; the
+// normal parse reports them.
+func isDraft(abs string) bool {
+	// #nosec G304 -- abs is a contained corpus path checked by the caller.
+	f, err := os.Open(abs)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head, err := io.ReadAll(io.LimitReader(f, draftScanBytes))
+	if err != nil {
+		return false
+	}
+	fm, _, err := parse.Frontmatter(string(head))
+	return err == nil && strings.EqualFold(parse.String(fm, "draft"), "true") // scalars decode as strings
+}

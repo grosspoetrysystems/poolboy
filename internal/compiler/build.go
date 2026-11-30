@@ -147,6 +147,9 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 	if err := validateDocuments(ctx, b, candidate); err != nil {
 		return err
 	}
+	if err := checkIgnoredLinks(b, candidate); err != nil {
+		return err
+	}
 
 	corpusStage, err := os.MkdirTemp(filepath.Dir(r.corpus), ".poolboy-corpus-build-*")
 	if err != nil {
