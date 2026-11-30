@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -819,5 +822,72 @@ func TestBuildLLMSUsesRootLeadAndConfiguredDescription(t *testing.T) {
 	b.Description = "Configured wins."
 	if got := read(); !strings.Contains(got, "\n\nConfigured wins.\n") {
 		t.Fatalf("llms.txt:\n%s", got)
+	}
+}
+
+// A client must be able to fetch every graph path when the publication is
+// served under a subpath, resolving against graph.base as the docs describe.
+func TestGraphPathsResolveUnderSubpath(t *testing.T) {
+	for name, baseURL := range map[string]string{"relative": "", "base_url": "https://example.com/corpus/"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, content string) {
+				path := filepath.Join(root, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n\n- [Essay](writing/essay.md)\n")
+			write("writing/essay.md", "---\ntype: essay\n---\nBody.\n")
+			b := &bundle.Bundle{Root: root, Dir: root, Name: "Site", Output: "dist", Spec: "0.2"}
+			if baseURL != "" {
+				b.Landing.BaseURL = &baseURL
+			}
+			if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			mux.Handle("/corpus/", http.StripPrefix("/corpus/", http.FileServer(http.Dir(filepath.Join(root, "dist")))))
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			graphURL, _ := url.Parse(srv.URL + "/corpus/graph.json")
+			resp, err := http.Get(graphURL.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			var g struct {
+				Base  string              `json:"base"`
+				Root  string              `json:"root"`
+				Files map[string]struct{} `json:"files"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&g); err != nil {
+				t.Fatal(err)
+			}
+			if g.Base == "" {
+				t.Fatal("graph.json has no base")
+			}
+			if baseURL != "" && g.Base != "/corpus/" {
+				t.Fatalf("base = %q, want /corpus/", g.Base)
+			}
+			// Documented rule: drop the leading "/" and resolve against base,
+			// itself resolved against the graph.json URL.
+			baseRef, _ := url.Parse(g.Base)
+			resolved := graphURL.ResolveReference(baseRef)
+			for path := range g.Files {
+				ref, _ := url.Parse(strings.TrimPrefix(path, "/"))
+				got, err := http.Get(resolved.ResolveReference(ref).String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = got.Body.Close()
+				if got.StatusCode != http.StatusOK {
+					t.Errorf("%s -> %s: %d", path, resolved.ResolveReference(ref), got.StatusCode)
+				}
+			}
+		})
 	}
 }

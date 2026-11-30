@@ -416,7 +416,7 @@ func TestGraphExternalReferencesStayRemote(t *testing.T) {
 	remoteGraph := []byte(`{"version":"0","root":"/index.md","files":{}}`)
 	ref := externalReferenceForResource(remoteGraph)
 	llms := renderLLMS("Corp", "", nil, ref)
-	graphBytes, err := buildGraph(idx, docs, artifacts, llms, nil, ref)
+	graphBytes, err := buildGraph(idx, docs, artifacts, llms, nil, "./", ref)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ import (
 type graph struct {
 	Version            string                   `json:"version"`
 	Root               string                   `json:"root"`
+	Base               string                   `json:"base"`
 	LLMS               graphArtifact            `json:"llms"`
 	Files              map[string]graphFile     `json:"files"`
 	Nav                map[string]graphNav      `json:"nav,omitempty"`
@@ -67,7 +68,7 @@ var (
 // buildGraph takes the reading order the caller already derived, so the
 // sequence in llms.txt and the sequence in nav are the same list by
 // construction — graph.llms hashes those exact llms.txt bytes.
-func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string][]byte, llms []byte, order []navDoc, references ...graphExternalReference) ([]byte, error) {
+func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string][]byte, llms []byte, order []navDoc, base string, references ...graphExternalReference) ([]byte, error) {
 	if _, ok := docs["/index.md"]; !ok {
 		return nil, fmt.Errorf("corpus is missing required root /index.md")
 	}
@@ -146,7 +147,7 @@ func buildGraph(idx *index.Index, docs map[string]document, artifacts map[string
 	if err := validateExternalReferences(external); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", LLMS: graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}, Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
+	data, err := json.MarshalIndent(graph{Version: "0", Root: "/index.md", Base: base, LLMS: graphArtifact{Bytes: len(llms), SHA256: hashBytes(llms)}, Files: files, Nav: nav, Artifacts: artifactManifest, ExternalReferences: external}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("encode graph: %w", err)
 	}
@@ -549,4 +550,20 @@ func stageIndex(b *bundle.Bundle, stage string) (*index.Index, error) {
 	copyBundle := *b
 	copyBundle.Dir = stage
 	return index.Build(&copyBundle)
+}
+
+// graphBase is the URL prefix every graph path hangs off. With a configured
+// base_url it is that URL's path ("/corpus/"); otherwise "./", meaning the
+// directory that serves graph.json. Paths in the graph stay corpus-rooted
+// ("/writing/essay.md") and must be resolved against this base, never against
+// the site origin.
+func graphBase(baseURL string) string {
+	if baseURL == "" {
+		return "./"
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return "./"
+	}
+	return strings.TrimRight(u.EscapedPath(), "/") + "/"
 }

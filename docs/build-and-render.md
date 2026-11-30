@@ -167,6 +167,15 @@ sorted unique internal links, and normalized sources. Graph edges collapse to
 canonical document identity: fragments are validated but are not separate
 nodes. `graph.llms` contains the exact byte size and SHA-256 of `llms.txt`.
 
+Graph paths (`root`, `files` keys, `links`, `nav`) are corpus-rooted, such as
+`/writing/essay.md`; the leading `/` means the corpus root, not the site
+origin. `graph.base` says where that root lives: the path of the landing
+`base_url` plus a trailing `/` when it is set (`"/corpus/"`), otherwise `"./"`.
+To fetch a document, drop the leading `/` from its path, then resolve it against
+`base`, with `base` resolved against the URL `graph.json` was fetched from.
+Served at `https://site/corpus/graph.json`, `/writing/essay.md` is
+`https://site/corpus/writing/essay.md` in both cases.
+
 Derived traversal is a separate `graph.nav` map keyed by the same document
 paths, so signing covers authored identity and computed edges without
 conflating them. `backlinks` is the sorted inverse of the authored links,
