@@ -176,6 +176,13 @@ never links has no position and no `nav` entry at all. `llms.txt` publishes the
 same sequence under a `Reading order` heading. Nothing here is guessed: a corpus
 that states no relationship publishes no edge.
 
+Each reading-order entry reads `- [Title](path.md): description` when the
+document's frontmatter has a `description`, and `- [Title](path.md)` otherwise.
+The line under the `llms.txt` title comes from the corpus: `description` in
+`poolboy.toml` if set, else the first plain paragraph of the root `index.md`
+after its heading (none if the index goes straight to a list), else
+`Agent-native documentation corpus for <name>.`.
+
 `graph.artifacts` is a sibling map of every other owned non-Markdown
 publication file except `graph.json`, `graph.json.sig`,
 `graph.json.sigstore.json`, and `poolboy.pub`. Its keys are clean,

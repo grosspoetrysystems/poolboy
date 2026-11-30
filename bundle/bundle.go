@@ -67,6 +67,8 @@ type Bundle struct {
 	// FolderTypes keys are corpus-relative folders; see DefaultTypeFor.
 	DefaultType string
 	FolderTypes map[string]string
+	// Description is an optional one-line corpus summary for llms.txt.
+	Description string
 	Ignore      []string // paths relative to Dir that Poolboy disregards
 	// IgnoreOrphans lists paths relative to Dir whose entries remain indexed but
 	// are omitted from the orphan report.
@@ -150,6 +152,7 @@ type config struct {
 	Corpus        string                    `toml:"corpus"`
 	Output        string                    `toml:"output"`
 	Renders       []Render                  `toml:"render"`
+	Description   string                    `toml:"description"`
 	Types         []string                  `toml:"types"`
 	DefaultType   string                    `toml:"default_type"`
 	FolderTypes   map[string]string         `toml:"folder_types"`
@@ -315,6 +318,7 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		Renders:       renders,
 		Landing:       landing,
 		Spec:          spec,
+		Description:   strings.TrimSpace(c.Description),
 		Types:         c.Types,
 		DefaultType:   strings.TrimSpace(c.DefaultType),
 		FolderTypes:   folderTypes,

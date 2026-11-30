@@ -164,7 +164,7 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 			return err
 		}
 	}
-	llmsBytes := renderLLMS(b.Name, order, external...)
+	llmsBytes := renderLLMS(b.Name, llmsIntro(b.Description, stagedIndex), order, external...)
 	graphBytes, err := buildGraph(stagedIndex, candidate, artifacts, llmsBytes, order, external...)
 	if err != nil {
 		return err

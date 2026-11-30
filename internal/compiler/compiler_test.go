@@ -325,7 +325,7 @@ func TestPortableContractFixture(t *testing.T) {
 
 // One authored title or filename must not corrupt the agent entry point.
 func TestRenderLLMSEscapesLinks(t *testing.T) {
-	got := string(renderLLMS("Acme", []navDoc{
+	got := string(renderLLMS("Acme", "", []navDoc{
 		{Path: "/my doc (v2).md", Title: "Guide [draft] (part 1)"},
 		{Path: "/untitled.md"},
 	}))
@@ -764,5 +764,60 @@ func TestBuildDefaultTypeFillsMissingTypeWithoutChangingSource(t *testing.T) {
 	b.DefaultType, b.FolderTypes = "", nil
 	if err := Build(context.Background(), b, "", BuildOptions{}); err == nil || !strings.Contains(err.Error(), "nonempty type") {
 		t.Fatalf("want missing-type error, got %v", err)
+	}
+}
+
+func TestLLMSCarriesDescriptionsAndCorpusIntro(t *testing.T) {
+	got := string(renderLLMS("Acme", "Notes\non Acme.", []navDoc{
+		{Path: "/a.md", Title: "A", Description: "What\nA is."},
+		{Path: "/b.md", Title: "B"},
+	}))
+	for _, want := range []string{"\n\nNotes on Acme.\n", "- [A](a.md): What A is.\n", "- [B](b.md)\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("llms.txt missing %q:\n%s", want, got)
+		}
+	}
+	if fallback := string(renderLLMS("Acme", "", nil)); !strings.Contains(fallback, "Agent-native documentation corpus for Acme.") {
+		t.Errorf("no fallback intro:\n%s", fallback)
+	}
+}
+
+func TestLeadParagraph(t *testing.T) {
+	for body, want := range map[string]string{
+		"# T\n\nFirst line\nsecond.\n\nNext.\n": "First line second.",
+		"# T\n\n- [A](a.md)\n":                  "",
+		"# T\n\n## H\n\ntext\n":                 "",
+		"":                                      "",
+	} {
+		if got := leadParagraph(body); got != want {
+			t.Errorf("leadParagraph(%q) = %q, want %q", body, got, want)
+		}
+	}
+}
+
+func TestBuildLLMSUsesRootLeadAndConfiguredDescription(t *testing.T) {
+	root := t.TempDir()
+	index := "---\nokf_version: \"0.2\"\n---\n# Site\n\nA site about things.\n\n- [Essay](essay.md)\n"
+	essay := "---\ntype: essay\ndescription: One line.\n---\nBody.\n"
+	for name, content := range map[string]string{"index.md": index, "essay.md": essay} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := &bundle.Bundle{Root: root, Dir: root, Name: "Site", Output: "dist", Spec: "0.2"}
+	read := func() string {
+		if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(filepath.Join(root, "dist", "llms.txt"))
+		return string(data)
+	}
+	got := read()
+	if !strings.Contains(got, "\n\nA site about things.\n") || !strings.Contains(got, "- [essay.md](essay.md): One line.\n") {
+		t.Fatalf("llms.txt:\n%s", got)
+	}
+	b.Description = "Configured wins."
+	if got := read(); !strings.Contains(got, "\n\nConfigured wins.\n") {
+		t.Fatalf("llms.txt:\n%s", got)
 	}
 }

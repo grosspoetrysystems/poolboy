@@ -196,8 +196,9 @@ func navigation(files map[string]graphFile, sequence []string) map[string]graphN
 
 // navDoc is one step of the authored reading order.
 type navDoc struct {
-	Path  string
-	Title string
+	Path        string
+	Title       string
+	Description string
 }
 
 // readingOrder is the order the root index links documents: the authored
@@ -205,9 +206,11 @@ type navDoc struct {
 // never links has no position.
 func readingOrder(idx *index.Index) []navDoc {
 	titles := make(map[string]string, len(idx.Entries))
+	descriptions := make(map[string]string, len(idx.Entries))
 	var root *index.Entry
 	for _, entry := range idx.Entries {
 		titles[entry.Path] = entry.Field("title")
+		descriptions[entry.Path] = entry.Field("description")
 		if entry.Path == "/index.md" {
 			root = entry
 		}
@@ -223,7 +226,7 @@ func readingOrder(idx *index.Index) []navDoc {
 			continue
 		}
 		seen[target] = true
-		order = append(order, navDoc{Path: target, Title: titles[target]})
+		order = append(order, navDoc{Path: target, Title: titles[target], Description: descriptions[target]})
 	}
 	return order
 }
@@ -423,14 +426,62 @@ func frontmatterBlock(content string) string {
 	return rest[:end]
 }
 
-func renderLLMS(name string, order []navDoc, references ...graphExternalReference) []byte {
+// llmsIntro picks the corpus summary for llms.txt: the configured description,
+// else the lead paragraph of the root index.md, else "" (the caller falls back
+// to a generic line).
+func llmsIntro(configured string, idx *index.Index) string {
+	if text := collapseSpace(configured); text != "" {
+		return text
+	}
+	for _, entry := range idx.Entries {
+		if entry.Path != "/index.md" {
+			continue
+		}
+		body, err := entry.Body()
+		if err != nil {
+			return ""
+		}
+		return leadParagraph(body)
+	}
+	return ""
+}
+
+// leadParagraph returns the first plain paragraph after the heading, or "" if
+// the body goes straight to a list, table, quote, code, or another heading.
+func leadParagraph(body string) string {
+	var lines []string
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(lines) > 0 {
+				break
+			}
+			continue
+		}
+		if len(lines) == 0 && strings.HasPrefix(trimmed, "# ") {
+			continue
+		}
+		if strings.ContainsAny(trimmed[:1], "-*+>|#`<[0123456789") && len(lines) == 0 {
+			return ""
+		}
+		lines = append(lines, trimmed)
+	}
+	return collapseSpace(strings.Join(lines, " "))
+}
+
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func renderLLMS(name, intro string, order []navDoc, references ...graphExternalReference) []byte {
 	clean := strings.NewReplacer("\r", " ", "\n", " ")
 	name = clean.Replace(strings.TrimSpace(name))
 	if name == "" {
 		name = "Poolboy corpus"
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "# %s\n\nAgent-native documentation corpus for %s.\n\n- [Start](index.md)\n- [Manifest](graph.json)\n", name, name)
+	if intro = collapseSpace(intro); intro == "" {
+		intro = "Agent-native documentation corpus for " + name + "."
+	}
+	fmt.Fprintf(&out, "# %s\n\n%s\n\n- [Start](index.md)\n- [Manifest](graph.json)\n", name, intro)
 	if len(order) > 0 {
 		out.WriteString("\n## Reading order\n\n")
 		for _, doc := range order {
@@ -439,7 +490,11 @@ func renderLLMS(name string, order []navDoc, references ...graphExternalReferenc
 			if label == "" {
 				label = linkLabel(target)
 			}
-			fmt.Fprintf(&out, "- [%s](%s)\n", label, linkTarget(target))
+			fmt.Fprintf(&out, "- [%s](%s)", label, linkTarget(target))
+			if description := collapseSpace(doc.Description); description != "" {
+				fmt.Fprintf(&out, ": %s", description)
+			}
+			out.WriteString("\n")
 		}
 	}
 	if len(references) > 0 {
