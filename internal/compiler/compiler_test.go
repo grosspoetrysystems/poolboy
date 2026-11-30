@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1292,5 +1293,157 @@ func TestIgnoredFilesNeverPublishedAndLinksToThemFail(t *testing.T) {
 		if !reflect.DeepEqual(before, snapshot(t, public)) {
 			t.Fatal("failed build changed the output")
 		}
+	}
+}
+
+// buildGraph is the last gate before publication; each guard must refuse.
+func TestBuildGraphRefusesInconsistentInputs(t *testing.T) {
+	dir := t.TempDir()
+	indexBytes := []byte("---\nokf_version: \"0.2\"\n---\n# Root\n")
+	writeAt(t, dir, "index.md", string(indexBytes))
+	idx, err := stageIndex(&bundle.Bundle{Root: dir, Dir: dir, Name: "R", Spec: "0.2"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := map[string]document{"/index.md": {path: "/index.md", data: indexBytes}}
+	big := make([]byte, maxOutputBytes+1)
+	for name, tc := range map[string]struct {
+		docs      map[string]document
+		artifacts map[string][]byte
+		want      string
+	}{
+		"no root":          {map[string]document{}, nil, "missing required root"},
+		"extra candidate":  {map[string]document{"/index.md": docs["/index.md"], "/x.md": {}}, nil, "mismatch"},
+		"bad artifact":     {docs, map[string][]byte{"/abs.css": nil}, "invalid artifact path"},
+		"oversize asset":   {docs, map[string][]byte{"a.css": big}, "artifact exceeds"},
+		"llms as artifact": {docs, map[string][]byte{"llms.txt": nil}, "invalid artifact path"},
+	} {
+		if _, err := buildGraph(idx, tc.docs, tc.artifacts, nil, nil, "./"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+	if _, err := buildGraph(nil, docs, nil, nil, nil, "./"); err == nil {
+		t.Error("nil index accepted")
+	}
+}
+
+func TestRenderLLMSOrdersExternalReferences(t *testing.T) {
+	ref := func(from string, line int, url string) graphExternalReference {
+		return graphExternalReference{URL: url, SHA256: strings.Repeat("a", 64), Root: "/index.md", From: from, Line: line, Origin: "corpus"}
+	}
+	got := string(renderLLMS("R", "", nil,
+		ref("/b.md", 1, "https://b.example/graph.json"),
+		ref("/a.md", 2, "https://c.example/docs/graph.json"),
+		ref("/a.md", 2, "https://a.example/graph.json"),
+		ref("/a.md", 1, "https://d.example/graph.json?x#y"),
+	))
+	want := []string{
+		"(<https://d.example/llms.txt>)",
+		"(<https://a.example/llms.txt>)",
+		"(<https://c.example/docs/llms.txt>)",
+		"(<https://b.example/llms.txt>)",
+	}
+	last := -1
+	for _, w := range want {
+		i := strings.Index(got, w)
+		if i <= last {
+			t.Fatalf("%s out of order or missing:\n%s", w, got)
+		}
+		last = i
+	}
+	if got := externalLLMSTarget("%zz"); got != "%zz" {
+		t.Errorf("unparseable URL = %q", got)
+	}
+	for in, want := range map[string]string{"": "./", "https://x.example": "/", "https://x.example/c/": "/c/", "https://x.example/c": "/c/"} {
+		if got := graphBase(in); got != want {
+			t.Errorf("graphBase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCorpusOwnershipRefusesUnreadableState(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name string) {
+		t.Helper()
+		var pubErr *PublicationError
+		if _, err := readCorpusOwnership(public); !errors.As(err, &pubErr) || pubErr.Code != "OUTPUT_OCCUPIED" {
+			t.Fatalf("%s: want OUTPUT_OCCUPIED, got %v", name, err)
+		}
+	}
+	// An owned file replaced by a directory is no longer Poolboy's.
+	essay := filepath.Join(public, "writing", "essay.md")
+	saved, _ := os.ReadFile(essay)
+	if err := os.Remove(essay); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "public/writing/essay.md/child", "x")
+	refused("owned file became a directory")
+	if err := os.RemoveAll(essay); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(essay, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// graph.json that cannot be read as a regular file.
+	graphPath := filepath.Join(public, "graph.json")
+	graphBytes, _ := os.ReadFile(graphPath)
+	if err := os.Remove(graphPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(graphPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused("graph.json is a directory")
+	if err := os.Remove(graphPath); err != nil {
+		t.Fatal(err)
+	}
+	// A graph that claims more artifacts than any publication may own.
+	var g map[string]any
+	if err := json.Unmarshal(graphBytes, &g); err != nil {
+		t.Fatal(err)
+	}
+	many := map[string]any{}
+	for i := 0; i <= maxLandingFiles; i++ {
+		many[fmt.Sprintf("a%d.css", i)] = map[string]any{"bytes": 1, "sha256": strings.Repeat("a", 64)}
+	}
+	g["artifacts"] = many
+	data, _ := json.Marshal(g)
+	if err := os.WriteFile(graphPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("too many artifacts")
+}
+
+func TestCorpusWriteRestoreRecreatesAndIsIdempotent(t *testing.T) {
+	out := t.TempDir()
+	created := filepath.Join(out, "new")
+	if err := os.Mkdir(created, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, out, "new/made.md", "made")
+	w := &corpusWrite{
+		output:  out,
+		created: []string{"new/made.md", "already-gone.md"},
+		prior:   map[string][]byte{"deep/old.md": []byte("old")},
+		dirs:    []string{created},
+	}
+	if err := w.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(out, "deep", "old.md")); string(got) != "old" {
+		t.Fatalf("prior file not restored: %q", got)
+	}
+	if _, err := os.Stat(created); !os.IsNotExist(err) {
+		t.Fatalf("created directory survived: %v", err)
+	}
+	if err := w.restore(); err != nil {
+		t.Fatalf("second restore: %v", err)
+	}
+	if err := w.commit(); err != nil {
+		t.Fatal(err)
 	}
 }
