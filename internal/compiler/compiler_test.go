@@ -1203,6 +1203,7 @@ func TestCorpusOnlySynthesizesMissingRootIndex(t *testing.T) {
 	}
 	writeAt(t, root, "corpus/a [draft].md", "---\ntype: note\ntitle: A [x]\n---\nA.\n")
 	writeAt(t, root, "corpus/über café.md", "---\ntype: note\n---\nÜ.\n")
+	writeAt(t, root, "corpus/x (1).md", "---\ntype: note\n---\nX.\n")
 	b.Description = "Essays\nby Site."
 	b.LLMSName = "corpus-llms.txt"
 	public := filepath.Join(root, "public")
@@ -1213,7 +1214,7 @@ func TestCorpusOnlySynthesizesMissingRootIndex(t *testing.T) {
 		t.Fatalf("build wrote an index into the source corpus: %v", err)
 	}
 	first := snapshot(t, public)
-	want := "---\nokf_version: \"0.2\"\n---\n# Site\n\nEssays by Site.\n\n- [A x](<a [draft].md>)\n- [writing/essay.md](writing/essay.md)\n- [über café.md](<über café.md>)\n"
+	want := "---\nokf_version: \"0.2\"\n---\n# Site\n\nEssays by Site.\n\n- [A x](<a [draft].md>)\n- [writing/essay.md](writing/essay.md)\n- [x (1).md](<x (1).md>)\n- [über café.md](<über café.md>)\n"
 	if got := string(first["index.md"]); got != want {
 		t.Fatalf("index.md:\n%s\nwant:\n%s", got, want)
 	}
