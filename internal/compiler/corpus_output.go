@@ -350,9 +350,8 @@ func synthesizeRootIndex(name, description string, docs map[string]document) []b
 			label = bracketDropper.Replace(strings.TrimPrefix(path, "/"))
 		}
 		// The corpus link parser takes paths literally (no %-decoding), so a path
-		// with spaces or brackets goes in <...>.
-		// shortcut: a path with parentheses still breaks the parser; fix parse.Links if a corpus needs one.
-		if strings.ContainsAny(target, " []") {
+		// with spaces, brackets, or parentheses goes in <...>.
+		if strings.ContainsAny(target, " []()") {
 			target = "<" + target + ">"
 		}
 		fmt.Fprintf(&out, "- [%s](%s)\n", label, target)

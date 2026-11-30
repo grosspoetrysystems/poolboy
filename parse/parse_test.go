@@ -452,3 +452,17 @@ func TestFrontmatterBoundariesAndRootKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestLinksAngleDestinationWithParentheses(t *testing.T) {
+	for body, want := range map[string]string{
+		"[A](<a b (1).md>)\n":           "a b (1).md",
+		"[A](<x (draft).md> \"t\") z\n": "x (draft).md",
+		"[A](plain.md) and (aside)\n":   "plain.md",
+		"[A](<un(closed.md)\n":          "un(closed.md",
+	} {
+		got := Links(body).Relative
+		if len(got) != 1 || got[0].Target != want {
+			t.Errorf("Links(%q) = %+v, want target %q", body, got, want)
+		}
+	}
+}

@@ -444,7 +444,8 @@ func Strings(fm map[string]any, key string) []string {
 }
 
 var (
-	linkRe       = regexp.MustCompile(`\[([^\]]*)\]\(([^)]+)\)`)
+	// An <angle-bracketed> destination may hold ")" (CommonMark); try it first.
+	linkRe       = regexp.MustCompile(`\[([^\]]*)\]\((<[^>\n]*>[^)]*|[^)]+)\)`)
 	checkboxRe   = regexp.MustCompile(`^\s*[-*+] \[([ xX])\]\s+(.*)$`)
 	headingRe    = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)
 	inlineCodeRe = regexp.MustCompile("`[^`]*`")
