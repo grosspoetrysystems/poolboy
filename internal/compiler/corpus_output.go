@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/grosspoetrysystems/poolboy/parse"
 )
 
 // Corpus-only publication writes just the corpus files (Markdown documents,
@@ -319,4 +321,41 @@ func (w *corpusWrite) commit() error {
 	}
 	w.done = true
 	return nil
+}
+
+// synthesizeRootIndex builds the root index.md a corpus-mode build publishes
+// when the corpus has none: the project name, the configured description, and
+// a link to every document in path order, labelled by its title.
+var bracketDropper = strings.NewReplacer("[", "", "]", "")
+
+func synthesizeRootIndex(name, description string, docs map[string]document) []byte {
+	var out strings.Builder
+	out.WriteString("---\nokf_version: \"0.2\"\n---\n# ")
+	out.WriteString(collapseSpace(name))
+	out.WriteString("\n")
+	if description = collapseSpace(description); description != "" {
+		out.WriteString("\n" + description + "\n")
+	}
+	paths := sortedPaths(docs)
+	if len(paths) > 0 {
+		out.WriteString("\n")
+	}
+	for _, path := range paths {
+		target := strings.TrimPrefix(path, "/")
+		fm, _, _ := parse.Frontmatter(string(docs[path].data))
+		// Plain-text label: brackets are dropped rather than escaped, so no
+		// escaping can form "]]" (rejected as a wikilink).
+		label := strings.Trim(bracketDropper.Replace(collapseSpace(parse.String(fm, "title"))), " ")
+		if label == "" {
+			label = bracketDropper.Replace(strings.TrimPrefix(path, "/"))
+		}
+		// The corpus link parser takes paths literally (no %-decoding), so a path
+		// with spaces or brackets goes in <...>.
+		// shortcut: a path with parentheses still breaks the parser; fix parse.Links if a corpus needs one.
+		if strings.ContainsAny(target, " []") {
+			target = "<" + target + ">"
+		}
+		fmt.Fprintf(&out, "- [%s](%s)\n", label, target)
+	}
+	return []byte(out.String())
 }

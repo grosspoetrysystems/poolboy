@@ -1193,3 +1193,103 @@ func TestCorpusOnlyToleratesOwnedFileAlreadyGone(t *testing.T) {
 		t.Fatalf("rebuild after owned files vanished: %v", err)
 	}
 }
+
+// A content collection has no root index.md and cannot take one; corpus mode
+// publishes a generated one, deterministic and without touching the source.
+func TestCorpusOnlySynthesizesMissingRootIndex(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	if err := os.Remove(filepath.Join(root, "corpus", "index.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "corpus/a [draft].md", "---\ntype: note\ntitle: A [x]\n---\nA.\n")
+	writeAt(t, root, "corpus/über café.md", "---\ntype: note\n---\nÜ.\n")
+	b.Description = "Essays\nby Site."
+	b.LLMSName = "corpus-llms.txt"
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "corpus", "index.md")); !os.IsNotExist(err) {
+		t.Fatalf("build wrote an index into the source corpus: %v", err)
+	}
+	first := snapshot(t, public)
+	want := "---\nokf_version: \"0.2\"\n---\n# Site\n\nEssays by Site.\n\n- [A x](<a [draft].md>)\n- [writing/essay.md](writing/essay.md)\n- [über café.md](<über café.md>)\n"
+	if got := string(first["index.md"]); got != want {
+		t.Fatalf("index.md:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(string(first["corpus-llms.txt"]), "\nEssays by Site.\n") || !strings.Contains(string(first["graph.json"]), `"/index.md"`) {
+		t.Fatalf("llms intro or graph root missing:\n%s", first["corpus-llms.txt"])
+	}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if !reflect.DeepEqual(first, snapshot(t, public)) {
+		t.Fatal("rebuild is not byte-identical")
+	}
+	// Site mode still requires an authored root index.
+	b.OutputMode, b.LLMSName, b.Output = "", "", "dist"
+	if err := Build(context.Background(), b, "", BuildOptions{}); err == nil || !strings.Contains(err.Error(), "missing required root /index.md") {
+		t.Fatalf("site mode without index.md: %v", err)
+	}
+}
+
+// Ignored files (glob or draft) never reach any published artifact, and a
+// link to one fails the build by name without touching the output.
+func TestIgnoredFilesNeverPublishedAndLinksToThemFail(t *testing.T) {
+	root, b := corpusOnlyFixture(t)
+	if err := os.Remove(filepath.Join(root, "corpus", "index.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, root, "corpus/_template.md", "---\ntitle: Template\n---\nTEMPLATE\n")
+	writeAt(t, root, "corpus/writing/_partial.md", "---\ntype: note\n---\nPARTIAL\n")
+	writeAt(t, root, "corpus/wip.md", "---\ntype: note\ntitle: WIP\ndraft: true\n---\nSECRET\n")
+	writeAt(t, root, "corpus/done.md", "---\ntype: note\ndraft: false\n---\nDone.\n")
+	b.Ignore = []string{"_*.md", "**/_*"}
+	b.IgnoreDrafts = true
+	b.LLMSName = "corpus-llms.txt"
+	b.DefaultType = "article"
+	public := filepath.Join(root, "public")
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	out := snapshot(t, public)
+	for _, name := range []string{"_template.md", "writing/_partial.md", "wip.md"} {
+		if _, ok := out[name]; ok {
+			t.Errorf("ignored %s was published", name)
+		}
+	}
+	if _, ok := out["done.md"]; !ok {
+		t.Error("draft: false document was not published")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(out["corpus.zip"]), int64(len(out["corpus.zip"])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zipped []string
+	for _, f := range zr.File {
+		zipped = append(zipped, f.Name)
+	}
+	for _, artifact := range []string{"graph.json", "corpus-llms.txt", "index.md"} {
+		for _, marker := range []string{"_template", "_partial", "wip", "WIP", "Template"} {
+			if strings.Contains(string(out[artifact]), marker) {
+				t.Errorf("%s mentions ignored %q", artifact, marker)
+			}
+		}
+	}
+	if strings.Contains(strings.Join(zipped, " "), "_") || slices.Contains(zipped, "wip.md") {
+		t.Errorf("corpus.zip holds ignored files: %v", zipped)
+	}
+
+	// A link from a published document to an ignored one fails by name.
+	for _, target := range []string{"_template.md", "wip.md#part"} {
+		writeAt(t, root, "corpus/done.md", "---\ntype: note\n---\n[x]("+target+")\n")
+		before := snapshot(t, public)
+		err := Build(context.Background(), b, "", BuildOptions{})
+		if err == nil || !strings.Contains(err.Error(), "link to ignored file: /done.md -> "+target) {
+			t.Fatalf("link to %s: %v", target, err)
+		}
+		if !reflect.DeepEqual(before, snapshot(t, public)) {
+			t.Fatal("failed build changed the output")
+		}
+	}
+}

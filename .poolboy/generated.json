@@ -3,7 +3,7 @@
   "files": {
     "reference/commands.md": {
       "data": "data/commands.json",
-      "sha256": "fab051a20f57005c857f60f0ad9930f24ab8137e2af5a986a3b6feb6590e4a72",
+      "sha256": "b6f502d8b93b8f148a6119b36160b534083b0e26657304afeed9da027e74888d",
       "template": "templates/commands.md.knap"
     }
   }

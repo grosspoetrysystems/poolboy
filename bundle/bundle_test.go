@@ -743,3 +743,14 @@ func TestFolderTypesValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreDraftsLoads(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "poolboy.toml"), []byte("spec = \"0.2\"\nignore_drafts = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Discover(dir)
+	if err != nil || !b.IgnoreDrafts || len(b.Unknown) != 0 {
+		t.Fatalf("b=%+v err=%v", b, err)
+	}
+}

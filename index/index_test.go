@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -1744,5 +1745,38 @@ func TestVocabularyCommandsTakeWhere(t *testing.T) {
 	notDone := []PropFilter{{Key: "type", Value: "task"}, {Key: "status", Value: "done", Negate: true}}
 	if got, want := idx.TagCounts("/backlog", notDone), map[string]int{"ui": 1}; !maps.Equal(got, want) {
 		t.Errorf("negated filter = %v, want %v", got, want)
+	}
+}
+
+func TestIgnoreDraftsExcludesFromIndex(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"a.md": "---\ntype: note\n---\nA\n",
+		"d.md": "---\ntype: note\ndraft: true\n---\nD\n",
+		"q.md": "---\ntype: note\ndraft: \"True\"\n---\nQ\n",
+		"n.md": "---\ntype: note\ndraft: yes\n---\nN\n",
+		"x.md": "---\ntype: note\ndraft: [unclosed\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := func(b *bundle.Bundle) []string {
+		idx, err := Build(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range idx.Entries {
+			out = append(out, e.Path)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if got := strings.Join(paths(&bundle.Bundle{Dir: dir, IgnoreDrafts: true}), " "); got != "/a.md /n.md /x.md" {
+		t.Fatalf("with ignore_drafts: %s", got)
+	}
+	if got := len(paths(&bundle.Bundle{Dir: dir})); got != 5 {
+		t.Fatalf("without ignore_drafts: %d entries", got)
 	}
 }

@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/grosspoetrysystems/poolboy/bundle"
 	"github.com/grosspoetrysystems/poolboy/index"
+	"github.com/grosspoetrysystems/poolboy/parse"
 )
 
 const (
@@ -452,4 +454,31 @@ func checkContext(ctx interface{ Done() <-chan struct{} }) error {
 	default:
 		return nil
 	}
+}
+
+// checkIgnoredLinks fails a link from a published document to a corpus file that
+// ignore or ignore_drafts excludes, naming the cause instead of a bare broken
+// link: the target exists but will never be published.
+func checkIgnoredLinks(b *bundle.Bundle, docs map[string]document) error {
+	for _, from := range sortedPaths(docs) {
+		_, body, err := parse.Frontmatter(string(docs[from].data))
+		if err != nil {
+			continue // validateDocuments already reported it
+		}
+		for _, link := range parse.Links(body).Relative {
+			target := link.Target
+			if hash := strings.IndexByte(target, '#'); hash >= 0 {
+				target = target[:hash]
+			}
+			resolved := pathpkg.Join(pathpkg.Dir(from), target)
+			if _, published := docs[resolved]; published || target == "" {
+				continue
+			}
+			abs := filepath.Join(b.Dir, filepath.FromSlash(strings.TrimPrefix(resolved, "/")))
+			if fi, err := os.Stat(abs); err == nil && !fi.IsDir() && index.MatchIgnore(b, abs) {
+				return fmt.Errorf("link to ignored file: %s -> %s (excluded by poolboy.toml ignore or ignore_drafts; remove the link or stop ignoring the file)", from, link.Target)
+			}
+		}
+	}
+	return nil
 }

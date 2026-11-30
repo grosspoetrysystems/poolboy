@@ -85,6 +85,35 @@ template/protocol/process failures are classified without matching error
 strings. A foreign or occupied output is reported with its path and preserved
 without deletion. Validation failures remain the issue array with exit 1.
 
+## Excluding files
+
+`ignore` takes corpus-relative globs (`*` within a segment, `**` across
+segments). `ignore_drafts = true` also ignores any Markdown file whose
+frontmatter has `draft: true`:
+
+```toml
+ignore = ["_*.md", "**/_*"]   # templates, partials, private notes
+ignore_drafts = true
+```
+
+An ignored file is skipped before it is parsed. It gets no type, is not
+published, and never appears in `graph.json`, `corpus.zip`, the llms file, or a
+generated root index. `check`, `scan`, and `build` all apply the same filter. A
+published document that links to an ignored file fails the build with
+`link to ignored file: <from> -> <target>`. `check` stays lenient here, as for
+any link to a file it does not index.
+
+There is one filter, and it is `ignore`. There is no separate `exclude` key: an
+unknown key such as `exclude` fails `build` with `unknown configuration setting`
+rather than being dropped. Nothing is ignored by default, including
+`_`-prefixed files, because a default would silently drop pages from corpora
+that already publish them. Name the patterns you want.
+
+Apart from `draft` under `ignore_drafts`, frontmatter never controls
+publication. `draft` counts only when its value is `true` in any case, quoted or
+not (`true`, `"True"`). Other YAML spellings such as `yes` or `on` do not count.
+Only the first 64 KiB of a file is read for this.
+
 ## Default document type
 
 OKF requires a nonempty `type` in every ordinary document. To publish Markdown
@@ -129,6 +158,15 @@ plus the `llms_name` file when set. It writes no landing page and no
 `llms.txt`; `graph.llms` is empty and the llms file, if any, is an ordinary
 entry in `graph.artifacts`. `llms_name` must be a plain file name, not
 `llms.txt`, `graph.json`, `corpus.zip`, or Markdown, and requires corpus mode.
+
+A corpus-mode corpus may omit the root `index.md`, as a content collection
+must (its loader would read an `index.md` as one more post). The build then
+publishes a generated `index.md`: `okf_version`, `# <name>`, the `description`
+from `poolboy.toml` when set, and a link to every published document in path
+order, labelled by its `title` (or path). It exists only in the output; the
+source corpus is never written. It is the root of `graph.json`, sets the reading
+order, and is owned like any other published file. Site mode still requires an
+authored root `index.md`.
 
 Ownership is the previous `graph.json`. Poolboy rewrites or deletes only files
 that graph lists and whose bytes still match it. It refuses, with
