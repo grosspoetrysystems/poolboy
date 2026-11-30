@@ -85,6 +85,33 @@ template/protocol/process failures are classified without matching error
 strings. A foreign or occupied output is reported with its path and preserved
 without deletion. Validation failures remain the issue array with exit 1.
 
+## Default document type
+
+OKF requires a nonempty `type` in every ordinary document. To publish Markdown
+that has none, set a default in `poolboy.toml`:
+
+```toml
+default_type = "page"
+
+[folder_types]
+"writing" = "essay"
+"writing/notes" = "note"
+```
+
+A document gets its type from the first match in this order:
+
+1. `type` in its own frontmatter.
+2. The nearest enclosing folder in `folder_types` (keys are corpus-relative).
+3. `default_type`.
+
+If none matches, the document fails with the usual missing-type error. The
+default is applied in memory when `build`, `check`, and `scan` read the corpus;
+source and published Markdown bytes are never changed. The resolved type
+appears in `graph.json` (`files.<path>.type`). Reserved `index.md` and `log.md`
+files take no default, and generated (`render`) output must state its own type.
+Other frontmatter keys pass through unchanged. When `types` declares a
+vocabulary, a defaulted type must be in it or `check` reports it.
+
 ## External publication discovery
 
 ```sh

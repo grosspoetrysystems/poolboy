@@ -715,3 +715,54 @@ func TestBuildCustomSiteDirReplacesGeneratedLanding(t *testing.T) {
 		t.Fatalf("custom site dropped the Markdown download: %v", err)
 	}
 }
+
+func TestBuildDefaultTypeFillsMissingTypeWithoutChangingSource(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.md", "---\nokf_version: \"0.2\"\n---\n# Site\n\n- [Essay](writing/essay.md)\n- [Plain](plain.md)\n- [Typed](writing/typed.md)\n")
+	essay := "---\ntitle: Essay\n---\n\nBody.\n"
+	write("writing/essay.md", essay)
+	write("writing/typed.md", "---\ntype: note\n---\n\nTyped.\n")
+	write("plain.md", "No frontmatter.\n")
+	b := &bundle.Bundle{Root: root, Dir: root, Name: "Site", Output: "dist", Spec: "0.2", DefaultType: "page", FolderTypes: map[string]string{"writing": "essay"}}
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "dist", "writing", "essay.md"))
+	if string(got) != essay {
+		t.Fatalf("source bytes changed: %q", got)
+	}
+	first := snapshot(t, filepath.Join(root, "dist"))
+	if err := Build(context.Background(), b, "", BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, snapshot(t, filepath.Join(root, "dist"))) {
+		t.Fatal("rebuild differs")
+	}
+	var g struct {
+		Files map[string]struct{ Type string } `json:"files"`
+	}
+	if err := json.Unmarshal(first["graph.json"], &g); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"/writing/essay.md": "essay", "/writing/typed.md": "note", "/plain.md": "page", "/index.md": ""}
+	for path, typ := range want {
+		if g.Files[path].Type != typ {
+			t.Errorf("%s type = %q, want %q", path, g.Files[path].Type, typ)
+		}
+	}
+	// Without a default the same corpus still fails.
+	b.DefaultType, b.FolderTypes = "", nil
+	if err := Build(context.Background(), b, "", BuildOptions{}); err == nil || !strings.Contains(err.Error(), "nonempty type") {
+		t.Fatalf("want missing-type error, got %v", err)
+	}
+}

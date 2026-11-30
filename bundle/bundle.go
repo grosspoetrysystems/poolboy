@@ -63,7 +63,11 @@ type Bundle struct {
 	Landing Landing  // optional generated/custom landing page configuration
 	Spec    string   // Poolboy spec version
 	Types   []string // declared content types; empty means any type
-	Ignore  []string // paths relative to Dir that Poolboy disregards
+	// DefaultType and FolderTypes supply a type for documents that state none.
+	// FolderTypes keys are corpus-relative folders; see DefaultTypeFor.
+	DefaultType string
+	FolderTypes map[string]string
+	Ignore      []string // paths relative to Dir that Poolboy disregards
 	// IgnoreOrphans lists paths relative to Dir whose entries remain indexed but
 	// are omitted from the orphan report.
 	IgnoreOrphans []string
@@ -147,6 +151,8 @@ type config struct {
 	Output        string                    `toml:"output"`
 	Renders       []Render                  `toml:"render"`
 	Types         []string                  `toml:"types"`
+	DefaultType   string                    `toml:"default_type"`
+	FolderTypes   map[string]string         `toml:"folder_types"`
 	Ignore        []string                  `toml:"ignore"`
 	IgnoreOrphans []string                  `toml:"ignore_orphans"`
 	Tool          map[string]toml.Primitive `toml:"tool"`
@@ -285,6 +291,18 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		landing.SiteDir = &p
 	}
 
+	folderTypes := make(map[string]string, len(c.FolderTypes))
+	for folder, t := range c.FolderTypes {
+		clean, err := relativePath("folder_types key", folder)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(t) == "" {
+			return nil, fmt.Errorf("folder_types[%q] must name a type", folder)
+		}
+		folderTypes[clean] = strings.TrimSpace(t)
+	}
+
 	spec := strings.TrimSpace(c.Spec)
 	if spec == "" {
 		spec = "0.2"
@@ -298,6 +316,8 @@ func load(projectRoot, cfgPath string, requireCorpus bool) (*Bundle, error) {
 		Landing:       landing,
 		Spec:          spec,
 		Types:         c.Types,
+		DefaultType:   strings.TrimSpace(c.DefaultType),
+		FolderTypes:   folderTypes,
 		Ignore:        c.Ignore,
 		IgnoreOrphans: c.IgnoreOrphans,
 		tool:          c.Tool,
@@ -465,4 +485,19 @@ var okfVersions = map[string]string{"0.1": "0.1", "0.2": "0.2"}
 func (b *Bundle) OKFVersion() (string, bool) {
 	v, ok := okfVersions[b.Spec]
 	return v, ok
+}
+
+// DefaultTypeFor returns the type a document with no stated type receives:
+// the nearest enclosing folder in folder_types, else default_type, else "".
+// An explicit type in the document always wins and never reaches this call.
+// entryPath is root-absolute within the corpus, such as "/writing/essay.md".
+func (b *Bundle) DefaultTypeFor(entryPath string) string {
+	dir := path.Dir(strings.TrimPrefix(entryPath, "/"))
+	for dir != "." && dir != "/" {
+		if t, ok := b.FolderTypes[dir]; ok {
+			return t
+		}
+		dir = path.Dir(dir)
+	}
+	return b.DefaultType
 }

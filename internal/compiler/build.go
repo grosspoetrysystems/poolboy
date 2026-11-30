@@ -136,7 +136,7 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 	if err := checkCandidateCollisions(candidate); err != nil {
 		return err
 	}
-	if err := validateDocuments(ctx, candidate); err != nil {
+	if err := validateDocuments(ctx, b, candidate); err != nil {
 		return err
 	}
 
@@ -358,14 +358,15 @@ func renderDocuments(ctx context.Context, b *bundle.Bundle, companion string) ([
 }
 
 func validateOKF(path string, data []byte) error {
-	issues := validationIssues(path, data)
+	// Generated Markdown must state its own type; defaults apply to authored files only.
+	issues := validationIssues(path, data, "")
 	if len(issues) == 0 {
 		return nil
 	}
 	return &ValidationError{Issues: issues}
 }
 
-func validateDocuments(ctx context.Context, docs map[string]document) error {
+func validateDocuments(ctx context.Context, b *bundle.Bundle, docs map[string]document) error {
 	paths := make([]string, 0, len(docs))
 	for path := range docs {
 		paths = append(paths, path)
@@ -376,7 +377,7 @@ func validateDocuments(ctx context.Context, docs map[string]document) error {
 		if err := checkContext(ctx); err != nil {
 			return err
 		}
-		issues = append(issues, validationIssues(path, docs[path].data)...)
+		issues = append(issues, validationIssues(path, docs[path].data, b.DefaultTypeFor(path))...)
 	}
 	if len(issues) > 0 {
 		return &ValidationError{Issues: issues}
@@ -384,9 +385,9 @@ func validateDocuments(ctx context.Context, docs map[string]document) error {
 	return nil
 }
 
-func validationIssues(path string, data []byte) []index.Issue {
+func validationIssues(path string, data []byte, defaultType string) []index.Issue {
 	var issues []index.Issue
-	for _, issue := range parse.ValidateOKF(path, string(data)) {
+	for _, issue := range parse.ValidateOKFDefault(path, string(data), defaultType) {
 		if issue.Level == "error" {
 			issues = append(issues, index.Issue{
 				Level: issue.Level,

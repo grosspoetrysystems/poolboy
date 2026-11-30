@@ -1003,20 +1003,20 @@ func TestRenderDocumentsBoundaries(t *testing.T) {
 
 func TestValidateDocumentsBoundaries(t *testing.T) {
 	valid := []byte("---\nokf_version: \"0.2\"\ntype: Concept\ntitle: Valid\n---\n# Valid\n")
-	if err := validateDocuments(context.Background(), map[string]document{"/valid.md": {data: valid}}); err != nil {
+	if err := validateDocuments(context.Background(), &bundle.Bundle{}, map[string]document{"/valid.md": {data: valid}}); err != nil {
 		t.Fatalf("valid document errored: %v", err)
 	}
 	invalid := map[string]document{"/invalid.md": {data: []byte("not OKF")}}
-	err := validateDocuments(context.Background(), invalid)
+	err := validateDocuments(context.Background(), &bundle.Bundle{}, invalid)
 	if err == nil || !strings.Contains(err.Error(), "invalid OKF") {
 		t.Fatalf("invalid document error = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := validateDocuments(ctx, map[string]document{"/valid.md": {data: valid}}); err == nil {
+	if err := validateDocuments(ctx, &bundle.Bundle{}, map[string]document{"/valid.md": {data: valid}}); err == nil {
 		t.Error("canceled document validation should fail")
 	}
-	if err := validateDocuments(context.Background(), nil); err != nil {
+	if err := validateDocuments(context.Background(), &bundle.Bundle{}, nil); err != nil {
 		t.Fatalf("empty document set errored: %v", err)
 	}
 }

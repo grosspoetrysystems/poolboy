@@ -671,3 +671,47 @@ func TestRelativePathRejectsUnsafeSpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultTypeForPrecedence(t *testing.T) {
+	b := &Bundle{DefaultType: "page", FolderTypes: map[string]string{"writing": "essay", "writing/notes": "note"}}
+	for path, want := range map[string]string{
+		"/a.md": "page", "/writing/a.md": "essay", "/writing/x/a.md": "essay",
+		"/writing/notes/a.md": "note", "/other/a.md": "page",
+	} {
+		if got := b.DefaultTypeFor(path); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if got := (&Bundle{}).DefaultTypeFor("/a.md"); got != "" {
+		t.Errorf("no default = %q", got)
+	}
+}
+
+func TestFolderTypesValidation(t *testing.T) {
+	load := func(extra string) (*Bundle, error) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "poolboy.toml"), []byte("spec = \"0.2\"\n"+extra), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Discover(dir)
+	}
+	b, err := load("default_type = \" page \"\n[folder_types]\n\"./writing/\" = \" essay \"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.DefaultTypeFor("/writing/a.md"); got != "essay" {
+		t.Errorf("normalized folder key/type = %q", got)
+	}
+	if got := b.DefaultTypeFor("/a.md"); got != "page" {
+		t.Errorf("trimmed default = %q", got)
+	}
+	for name, extra := range map[string]string{
+		"escaping folder": "[folder_types]\n\"../x\" = \"a\"\n",
+		"absolute folder": "[folder_types]\n\"/x\" = \"a\"\n",
+		"blank type":      "[folder_types]\nwriting = \" \"\n",
+	} {
+		if _, err := load(extra); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
