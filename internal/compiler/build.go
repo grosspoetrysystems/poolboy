@@ -133,6 +133,11 @@ func Build(ctx context.Context, b *bundle.Bundle, rendererPath string, options B
 		}
 		candidate[path] = document{path: path, data: output.data}
 	}
+	if _, ok := candidate["/index.md"]; !ok && corpusOnly {
+		// A content collection has no root index and cannot take one; corpus
+		// mode publishes a generated entry point instead. Sources are untouched.
+		candidate["/index.md"] = document{path: "/index.md", data: synthesizeRootIndex(b.Name, b.Description, candidate)}
+	}
 	if err := checkDocumentBudget(candidate); err != nil {
 		return err
 	}

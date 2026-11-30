@@ -130,6 +130,15 @@ plus the `llms_name` file when set. It writes no landing page and no
 entry in `graph.artifacts`. `llms_name` must be a plain file name, not
 `llms.txt`, `graph.json`, `corpus.zip`, or Markdown, and requires corpus mode.
 
+A corpus-mode corpus may omit the root `index.md`, as a content collection
+must (its loader would read an `index.md` as one more post). The build then
+publishes a generated `index.md`: `okf_version`, `# <name>`, the `description`
+from `poolboy.toml` when set, and a link to every published document in path
+order, labelled by its `title` (or path). It exists only in the output; the
+source corpus is never written. It is the root of `graph.json`, sets the reading
+order, and is owned like any other published file. Site mode still requires an
+authored root `index.md`.
+
 Ownership is the previous `graph.json`. Poolboy rewrites or deletes only files
 that graph lists and whose bytes still match it. It refuses, with
 `OUTPUT_OCCUPIED` and exit 2, and changes nothing, when:
